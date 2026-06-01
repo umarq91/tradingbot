@@ -1,8 +1,8 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  --background: #000000;
+  --foreground: #e4e4e7;
 }
 
 @theme inline {
@@ -12,15 +12,28 @@
   --font-mono: var(--font-geist-mono);
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
-}
-
+html,
 body {
   background: var(--background);
   color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  font-family: var(--font-sans), system-ui, sans-serif;
+}
+
+.tradingview-widget-container {
+  position: relative;
+  height: 100%;
+  width: 100%;
+}
+
+.tradingview-widget-container__widget {
+  height: 100%;
+  width: 100%;
+}
+
+.tradingview-widget-container iframe {
+  position: absolute;
+  inset: 0;
+  height: 100% !important;
+  width: 100% !important;
+  display: block;
 }
