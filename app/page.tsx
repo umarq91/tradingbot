@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { TopBar } from "@/components/TopBar";
 import { AccountSummary } from "@/components/AccountSummary";
 import { PriceChart } from "@/components/PriceChart";
+import { TradePanel } from "@/components/TradePanel";
 import { PositionsTable } from "@/components/PositionsTable";
 import { HistoryTable } from "@/components/HistoryTable";
 import type { DashboardResponse } from "@/lib/types";
@@ -66,6 +67,7 @@ export default function Home() {
             <div className="relative left-1/2 right-1/2 -mx-[50vw] w-screen px-4 sm:px-6">
               <PriceChart />
             </div>
+            <TradePanel />
             <PositionsTable positions={data.state.positions} />
             <HistoryTable history={data.state.history} />
           </>

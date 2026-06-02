@@ -1,4 +1,4 @@
-import type { DashboardState } from "./types";
+import type { DashboardState, OrderCommand } from "./types";
 
 interface StoreEntry {
   state: DashboardState;
@@ -8,6 +8,8 @@ interface StoreEntry {
 declare global {
   // eslint-disable-next-line no-var
   var __dashboardState: StoreEntry | undefined;
+  // eslint-disable-next-line no-var
+  var __orderQueue: OrderCommand[] | undefined;
 }
 
 export function saveState(state: DashboardState): void {
@@ -16,4 +18,39 @@ export function saveState(state: DashboardState): void {
 
 export function getState(): StoreEntry | undefined {
   return globalThis.__dashboardState;
+}
+
+// --- Order command queue ---
+
+function queue(): OrderCommand[] {
+  if (!globalThis.__orderQueue) globalThis.__orderQueue = [];
+  return globalThis.__orderQueue;
+}
+
+export function enqueueOrder(cmd: OrderCommand): void {
+  queue().push(cmd);
+  // keep memory bounded: drop resolved commands older than the last 50
+  const q = queue();
+  if (q.length > 50) globalThis.__orderQueue = q.slice(-50);
+}
+
+export function getPendingOrders(): OrderCommand[] {
+  return queue().filter((c) => c.status === "pending");
+}
+
+export function listOrders(): OrderCommand[] {
+  return [...queue()].reverse(); // newest first
+}
+
+export function resolveOrder(
+  id: string,
+  patch: Pick<OrderCommand, "status" | "ticket" | "error">,
+): OrderCommand | undefined {
+  const cmd = queue().find((c) => c.id === id);
+  if (!cmd) return undefined;
+  cmd.status = patch.status;
+  cmd.ticket = patch.ticket;
+  cmd.error = patch.error;
+  cmd.resolvedAt = new Date().toISOString();
+  return cmd;
 }
