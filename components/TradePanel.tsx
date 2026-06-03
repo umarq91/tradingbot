@@ -2,30 +2,36 @@
 
 import { useState } from "react";
 import type { OrderCommand, PositionType } from "@/lib/types";
+import { ConfirmDialog } from "./ConfirmDialog";
 
 const SYMBOL = "XAUUSD";
 
-export function TradePanel() {
+export function TradePanel({
+  onQueued,
+}: {
+  onQueued?: (order: OrderCommand) => void;
+}) {
   const [volume, setVolume] = useState("0.01");
   const [stopLoss, setStopLoss] = useState("");
   const [takeProfit, setTakeProfit] = useState("");
   const [pending, setPending] = useState<PositionType | null>(null);
   const [last, setLast] = useState<OrderCommand | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // side awaiting order confirmation
+  const [confirmSide, setConfirmSide] = useState<PositionType | null>(null);
 
-  async function place(side: PositionType) {
+  function request(side: PositionType) {
     const vol = Number(volume);
     if (!Number.isFinite(vol) || vol <= 0) {
       setError("Volume must be a positive number");
       return;
     }
-    if (
-      !window.confirm(
-        `Place ${side.toUpperCase()} ${vol} lot ${SYMBOL}?\n\nThis sends a real order command to MT5.`,
-      )
-    ) {
-      return;
-    }
+    setError(null);
+    setConfirmSide(side);
+  }
+
+  async function place(side: PositionType) {
+    const vol = Number(volume);
     setPending(side);
     setError(null);
     try {
@@ -45,11 +51,14 @@ export function TradePanel() {
         setError(json.error ?? `Request failed (${res.status})`);
         return;
       }
-      setLast(json.order as OrderCommand);
+      const order = json.order as OrderCommand;
+      setLast(order);
+      onQueued?.(order);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Network error");
     } finally {
       setPending(null);
+      setConfirmSide(null);
     }
   }
 
@@ -98,7 +107,7 @@ export function TradePanel() {
           <button
             type="button"
             disabled={pending !== null}
-            onClick={() => place("buy")}
+            onClick={() => request("buy")}
             className="rounded-md bg-emerald-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-emerald-500 disabled:opacity-50"
           >
             {pending === "buy" ? "Sending…" : "BUY"}
@@ -106,7 +115,7 @@ export function TradePanel() {
           <button
             type="button"
             disabled={pending !== null}
-            onClick={() => place("sell")}
+            onClick={() => request("sell")}
             className="rounded-md bg-red-600 px-4 py-3 text-sm font-semibold text-white transition hover:bg-red-500 disabled:opacity-50"
           >
             {pending === "sell" ? "Sending…" : "SELL"}
@@ -131,6 +140,25 @@ export function TradePanel() {
           account MT5 is logged into — verify you are on a demo account.
         </p>
       </div>
+
+      <ConfirmDialog
+        open={confirmSide !== null}
+        tone={confirmSide === "sell" ? "danger" : "success"}
+        title={`Place ${confirmSide?.toUpperCase() ?? ""} order?`}
+        description="This queues a real order for the MT5 EA. Verify you are on a demo account."
+        details={[
+          { label: "Side", value: confirmSide?.toUpperCase() ?? "" },
+          { label: "Volume", value: `${Number(volume)} lot` },
+          { label: "Symbol", value: SYMBOL },
+          { label: "Stop Loss", value: stopLoss ? stopLoss : "None" },
+          { label: "Take Profit", value: takeProfit ? takeProfit : "None" },
+        ]}
+        confirmLabel={`Place ${confirmSide?.toUpperCase() ?? ""}`}
+        busy={confirmSide !== null && pending === confirmSide}
+        busyLabel="Sending…"
+        onConfirm={() => confirmSide && place(confirmSide)}
+        onCancel={() => setConfirmSide(null)}
+      />
     </section>
   );
 }

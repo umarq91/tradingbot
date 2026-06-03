@@ -64,17 +64,22 @@ export interface DashboardResponse {
 
 export type OrderStatus = "pending" | "filled" | "rejected";
 
+export type OrderAction = "open" | "close";
+
 export interface OrderCommand {
   id: string; // unique command id
+  action: OrderAction; // "open" = new position, "close" = close existing ticket
   symbol: string; // e.g. "XAUUSD"
-  side: PositionType; // "buy" | "sell"
-  volume: number; // lots, e.g. 0.01
+  side: PositionType; // "buy" | "sell" (entry side for open; original side for close)
+  volume: number; // lots, e.g. 0.01 (0 = close full volume)
   stopLoss: number; // absolute price, 0 = none
   takeProfit: number; // absolute price, 0 = none
   status: OrderStatus;
   createdAt: string; // ISO 8601
+  // for close: target MT5 position ticket to close.
+  // for open: filled in by the EA with the resulting position ticket.
+  ticket?: number;
   // filled in by the EA when it acts on the command:
   resolvedAt?: string;
-  ticket?: number; // resulting MT5 position ticket
   error?: string; // broker/EA error message if rejected
 }

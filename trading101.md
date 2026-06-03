@@ -306,7 +306,144 @@ network broke.
 
 ---
 
-## 7. Fastest path to "not lose money by accident"
+## 7. The panels you just added (Manual Trade · Open Positions · History)
+
+This is the newest part of the app. Three panels, plus the order plumbing
+behind them. Every word and column explained.
+
+### 7.1 Manual Trade panel
+
+The box with **Volume / Stop Loss / Take Profit** inputs and big **BUY** / **SELL**
+buttons. You fill it in, click, and it sends a *command* to your EA.
+
+#### Market order
+What the BUY/SELL buttons do: **"trade right now, at whatever the price is this
+second."** No waiting, no target price. This is the only order kind the app can
+send today.
+
+#### Volume (lots) — input field
+Trade size, in lots. `1 lot = 100 oz gold`. Min step is `0.01`. (Want to think
+in dollars instead? `lots = dollars ÷ (100 × price)`.)
+
+#### Stop Loss / Take Profit — input fields
+Optional safety/target prices you can attach *at the moment you open*. Leave
+blank or `0` = none. **You've been leaving both blank** — that's why every SL/TP
+cell in your tables shows `—`. The fields work; you just aren't using them.
+
+#### Volume safety cap
+The app rejects any order above **`1.0` lot** (`MAX_VOLUME` in the code), no
+matter what you type. A guardrail so a fat-finger can't fire a 99-lot trade.
+
+### 7.2 The order flow (how a click becomes a trade)
+
+Your dashboard is **not** the broker. It can't trade. It just leaves a note that
+the EA picks up. The chain:
+
+```
+You click BUY/SELL/Close
+   → app saves an "order command"  (status: pending)
+   → EA polls /api/orders every ~2s, grabs pending ones
+   → EA executes on MT5 (the real trade happens HERE)
+   → EA reports back        (status: filled  or  rejected)
+   → next snapshot shows the new position / empty row
+```
+
+So nothing is instant. Expect a ~2-second lag between click and result.
+
+#### Order vs Deal vs Position (the three words people mix up)
+- **Order** = the *instruction* ("buy 0.01 gold"). Just a request.
+- **Deal** = the *execution* — the moment the broker actually fills it.
+- **Position** = the resulting **open trade** that now sits live in your account.
+- One BUY click = one order → one deal → one position.
+
+#### Order status (what the app tracks)
+- **pending** = queued in the app, EA hasn't acted yet.
+- **filled** = EA did it; trade is live (or closed, for a close command).
+- **rejected** = broker/EA refused (bad volume, market closed, not enough margin…).
+  The reason text comes straight from MT5.
+
+#### Queue
+Orders wait in a small in-memory list in the app until the EA polls. If the EA
+is off, commands just sit as `pending` and nothing happens.
+
+### 7.3 Open Positions table — every column
+
+Your live, not-yet-closed trades. Columns:
+
+| Column | Meaning |
+|--------|---------|
+| Ticket | Unique ID of this exact position in MT5 |
+| Type | `BUY` (betting up) or `SELL` (betting down) |
+| Volume | Size in lots (`1 lot = 100 oz`) |
+| Open | Price you entered at |
+| Current | Live price right now |
+| SL | Stop Loss price, or `—` if none set |
+| TP | Take Profit price, or `—` if none set |
+| Profit | **Floating** profit/loss — moves every tick, not locked yet |
+| Opened | Timestamp the trade opened |
+| **Action** | **Close button** (newly added) — closes this exact ticket |
+
+#### Close (the button you just got)
+Sends a `close` command for that one ticket. EA runs `PositionClose(ticket)` on
+MT5. When it's done, the floating profit becomes **real** and moves into your
+**Balance**, and the row disappears on the next snapshot.
+
+> Before this, the app could only *open* trades — every click added a row and
+> nothing ever left. That's why you ended up with 6 stacked positions and a
+> Balance that never moved.
+
+### 7.4 History table — every column
+
+Your **closed** trades. Profit here is **locked and permanent**.
+
+| Column | Meaning |
+|--------|---------|
+| Ticket | ID of the (now closed) position |
+| Type | Was it a buy or a sell |
+| Volume | Size in lots |
+| Open price | Where it entered |
+| Close price | Where it exited |
+| Open time | When it opened |
+| Close time | When it closed |
+| Profit | Final realized P/L, including swap & commission |
+
+### 7.5 Things we DON'T have yet (gaps — so you're not confused)
+
+The real MT5 world has more buttons than this app. Currently **missing**:
+
+- **No pending / limit / stop orders.** Market orders only — you can't say "buy
+  *if* gold drops to 4500." It buys now or not at all.
+- **No partial close.** The Close button shuts the **whole** position. Can't
+  close half of a 0.50-lot trade.
+- **No modify.** Can't change SL/TP on a trade that's already open. You'd have to
+  close and re-open. (In MT5 itself you can; the app can't yet.)
+- **No dollar-amount input.** You enter lots, not "$10,000 of gold."
+- **No SL/TP being used in practice.** The inputs exist but you leave them empty,
+  so every position runs with no safety net (`SL = 0`).
+- **No per-position alerts** (e.g. margin-level warnings) — covered under
+  *Safety rails* in §5, still on the to-build list.
+
+#### Swap / Rollover
+A small fee (sometimes a credit) charged for holding a position **overnight**.
+Folds into the Profit number. Only matters if you hold trades for days.
+
+#### Commission
+A flat broker fee per trade on some account types. Also folded into Profit.
+
+#### Hedging vs Netting (why you can hold BUY and SELL at once)
+- **Hedging account** = you can hold a BUY *and* a SELL on gold at the same time;
+  each is its own position. (This is what you have — that's why opposite trades
+  didn't cancel each other; they just stacked.)
+- **Netting account** = one net position per symbol; a SELL reduces your BUY
+  instead of making a second row.
+
+This is exactly why "sell to close a buy" didn't work earlier — on a hedging
+account it opens a *new* trade. You must close by **ticket** (the Close button),
+not by firing the opposite side.
+
+---
+
+## 8. Fastest path to "not lose money by accident"
 
 If you remember only five things:
 
@@ -318,7 +455,7 @@ If you remember only five things:
 
 ---
 
-## 8. Quick lookup table
+## 9. Quick lookup table
 
 | Term | One-liner |
 |------|-----------|
@@ -365,5 +502,20 @@ If you remember only five things:
 | Snapshot | One 2-second bundle of account state |
 | isMock | true = fake data, false = real MT5 data |
 | Stale / Disconnected | No fresh data arriving |
+| Market order | Buy/sell right now at current price (the BUY/SELL buttons) |
+| Pending / Limit / Stop order | Order that waits for a target price (not built yet) |
+| Order | The instruction to trade |
+| Deal | The moment the broker fills the order |
+| Position | The live trade that results from a filled order |
+| Order status | pending = queued, filled = done, rejected = refused |
+| Queue | Orders waiting in the app until the EA polls |
+| Close | Shut a position by ticket; locks its profit into Balance |
+| Partial close | Closing only part of a trade (not built yet) |
+| Modify | Change SL/TP on a live trade (not built yet) |
+| Volume cap | App rejects orders over 1.0 lot (safety) |
+| Swap / Rollover | Fee/credit for holding a trade overnight |
+| Commission | Flat broker fee per trade on some accounts |
+| Hedging | Can hold BUY and SELL on same symbol at once (your setup) |
+| Netting | One net position per symbol; opposite side reduces it |
 </content>
 </invoke>

@@ -7,15 +7,41 @@ import { PriceChart } from "@/components/PriceChart";
 import { TradePanel } from "@/components/TradePanel";
 import { PositionsTable } from "@/components/PositionsTable";
 import { HistoryTable } from "@/components/HistoryTable";
-import type { DashboardResponse } from "@/lib/types";
+import { DashboardSkeleton } from "@/components/Skeleton";
+import type { DashboardResponse, OrderCommand } from "@/lib/types";
 
 const POLL_INTERVAL_MS = 2000;
 const STALE_THRESHOLD_MS = 6000;
+// drop an optimistic open if the EA hasn't filled it within this window
+const PENDING_OPEN_TTL_MS = 20000;
 
 export default function Home() {
   const [data, setData] = useState<DashboardResponse | null>(null);
   const [now, setNow] = useState<number>(() => Date.now());
+  // queued "open" orders shown as ghost rows until a real position appears
+  const [pendingOpens, setPendingOpens] = useState<OrderCommand[]>([]);
   const abortRef = useRef<AbortController | null>(null);
+
+  // drop a pending open once a matching freshly-opened position appears, or
+  // after it goes stale (EA likely rejected / never filled it).
+  function reconcilePending(positions: DashboardResponse["state"]["positions"]) {
+    setPendingOpens((prev) => {
+      const next = prev.filter((o) => {
+        const age = Date.now() - new Date(o.createdAt).getTime();
+        if (age > PENDING_OPEN_TTL_MS) return false;
+        const filled = positions.some(
+          (p) =>
+            p.symbol === o.symbol &&
+            p.type === o.side &&
+            Math.abs(p.volume - o.volume) < 1e-9 &&
+            new Date(p.openTime).getTime() >=
+              new Date(o.createdAt).getTime() - 2000,
+        );
+        return !filled;
+      });
+      return next.length === prev.length ? prev : next;
+    });
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -31,7 +57,9 @@ export default function Home() {
         });
         if (!res.ok) return;
         const json = (await res.json()) as DashboardResponse;
-        if (!cancelled) setData(json);
+        if (cancelled) return;
+        setData(json);
+        reconcilePending(json.state.positions);
       } catch {
         // ignore network errors; staleness UI handles disconnection
       }
@@ -67,14 +95,21 @@ export default function Home() {
             <div className="relative left-1/2 right-1/2 -mx-[50vw] w-screen px-4 sm:px-6">
               <PriceChart />
             </div>
-            <TradePanel />
-            <PositionsTable positions={data.state.positions} />
+            <TradePanel
+              onQueued={(order) =>
+                order.action === "open" &&
+                setPendingOpens((prev) => [...prev, order])
+              }
+            />
+            <PositionsTable
+              positions={data.state.positions}
+              pendingOpens={pendingOpens}
+              now={now}
+            />
             <HistoryTable history={data.state.history} />
           </>
         ) : (
-          <div className="rounded-lg border border-zinc-800 bg-zinc-950 px-6 py-12 text-center text-sm text-zinc-500">
-            Loading dashboard…
-          </div>
+          <DashboardSkeleton />
         )}
       </main>
     </div>

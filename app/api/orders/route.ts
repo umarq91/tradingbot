@@ -52,7 +52,32 @@ export async function POST(request: Request): Promise<Response> {
     return Response.json({ ok: true, order: resolved });
   }
 
-  // Dashboard order-placement path
+  // Dashboard close path: { action: "close", ticket, symbol?, side?, volume? }
+  if (o.action === "close") {
+    const ticket = Number(o.ticket);
+    if (!Number.isInteger(ticket) || ticket <= 0) {
+      return Response.json(
+        { ok: false, error: "close requires a valid ticket" },
+        { status: 400 },
+      );
+    }
+    const cmd: OrderCommand = {
+      id: crypto.randomUUID(),
+      action: "close",
+      symbol: typeof o.symbol === "string" ? o.symbol : "XAUUSD",
+      side: o.side === "sell" ? "sell" : "buy",
+      volume: Number.isFinite(Number(o.volume)) ? Number(o.volume) : 0,
+      stopLoss: 0,
+      takeProfit: 0,
+      ticket,
+      status: "pending",
+      createdAt: new Date().toISOString(),
+    };
+    enqueueOrder(cmd);
+    return Response.json({ ok: true, order: cmd });
+  }
+
+  // Dashboard open path: { side, volume, symbol?, stopLoss?, takeProfit? }
   const side = o.side;
   if (side !== "buy" && side !== "sell") {
     return Response.json(
@@ -76,6 +101,7 @@ export async function POST(request: Request): Promise<Response> {
 
   const cmd: OrderCommand = {
     id: crypto.randomUUID(),
+    action: "open",
     symbol: typeof o.symbol === "string" ? o.symbol : "XAUUSD",
     side: side as PositionType,
     volume,
