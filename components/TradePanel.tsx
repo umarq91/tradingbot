@@ -3,6 +3,7 @@
 import { useState } from "react";
 import type { OrderCommand, PositionType } from "@/lib/types";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { UsdCalculator } from "./UsdCalculator";
 
 const SYMBOL = "XAUUSD";
 
@@ -70,6 +71,14 @@ export function TradePanel({
       </div>
 
       <div className="flex flex-col gap-4 p-4">
+        <UsdCalculator
+          onApply={({ volume: v, stopLoss: sl, takeProfit: tp }) => {
+            setVolume(v.toFixed(2));
+            setStopLoss(sl ? sl.toFixed(2) : "");
+            setTakeProfit(tp ? tp.toFixed(2) : "");
+            setError(null);
+          }}
+        />
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <Field label="Volume (lots)">
             <input
