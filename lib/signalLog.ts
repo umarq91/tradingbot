@@ -50,6 +50,28 @@ export async function listSignals(): Promise<Signal[]> {
   return [...(await load())].reverse(); // newest first
 }
 
+// Append many signals, skipping any whose bar (timeframe + time) is already
+// logged. Lets us backfill from history and re-send overlapping windows
+// without creating duplicates. Returns how many were newly added.
+export async function appendSignals(sigs: Signal[]): Promise<number> {
+  if (sigs.length === 0) return 0;
+  const all = await load();
+  const seen = new Set(all.map((s) => `${s.timeframe}|${s.time}`));
+  let added = 0;
+  for (const sig of sigs) {
+    const key = `${sig.timeframe}|${sig.time}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    all.push(sig);
+    added++;
+  }
+  if (added > 0) {
+    all.sort((a, b) => a.time.localeCompare(b.time));
+    await persist(all);
+  }
+  return added;
+}
+
 // Resolve outcomes for any still-open signals using the full bar history.
 // Walks bars strictly after each signal's bar; first stop/target touch wins.
 // If both stop and target fall inside the same bar, assume the stop hit first

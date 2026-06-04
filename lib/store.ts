@@ -19,8 +19,6 @@ declare global {
   var __orderQueue: OrderCommand[] | undefined;
    
   var __bars: BarsEntry | undefined;
-   
-  var __lastEvaluatedBarTime: string | undefined;
 }
 
 // --- Price bars (latest window from the EA) ---
@@ -31,16 +29,6 @@ export function saveBars(entry: Omit<BarsEntry, "receivedAt">): void {
 
 export function getBars(): BarsEntry | undefined {
   return globalThis.__bars;
-}
-
-// Track the open time of the most recent bar we already ran the strategy on,
-// so each closed bar is evaluated exactly once across polls.
-export function getLastEvaluatedBarTime(): string | undefined {
-  return globalThis.__lastEvaluatedBarTime;
-}
-
-export function setLastEvaluatedBarTime(time: string): void {
-  globalThis.__lastEvaluatedBarTime = time;
 }
 
 export function saveState(state: DashboardState): void {

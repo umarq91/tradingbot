@@ -1,16 +1,11 @@
+import { getBars, saveBars } from "@/lib/store";
 import {
-  getBars,
-  getLastEvaluatedBarTime,
-  saveBars,
-  setLastEvaluatedBarTime,
-} from "@/lib/store";
-import {
-  appendSignal,
+  appendSignals,
   computeStats,
   listSignals,
   updateOutcomes,
 } from "@/lib/signalLog";
-import { buildSignal, evaluate } from "@/lib/strategy";
+import { scanSignals } from "@/lib/strategy";
 import type { Bar } from "@/lib/types";
 
 export const dynamic = "force-dynamic";
@@ -39,26 +34,14 @@ export async function POST(request: Request): Promise<Response> {
 
   saveBars({ symbol, timeframe, bars });
 
-  // 1) resolve outcomes of any open signals against the latest bars
+  // 1) scan the whole window for signals (backfills history on first send,
+  //    logs new ones as fresh bars arrive). Deduped by bar time.
+  const added = await appendSignals(scanSignals(symbol, timeframe, bars));
+
+  // 2) resolve outcomes of any open signals against the latest bars
   await updateOutcomes(bars);
 
-  // 2) evaluate the latest closed bar exactly once
-  const latest = bars[bars.length - 1];
-  let signalLogged = false;
-  if (latest.time !== getLastEvaluatedBarTime()) {
-    const evalResult = evaluate(bars);
-    if (evalResult && evalResult.side !== "none") {
-      const sig = buildSignal(symbol, timeframe, latest.time, {
-        ...evalResult,
-        side: evalResult.side,
-      });
-      await appendSignal(sig);
-      signalLogged = true;
-    }
-    setLastEvaluatedBarTime(latest.time);
-  }
-
-  return Response.json({ ok: true, bars: bars.length, signalLogged });
+  return Response.json({ ok: true, bars: bars.length, signalsLogged: added });
 }
 
 // GET /api/bars -> recent bars + signal log + stats (for the dashboard)

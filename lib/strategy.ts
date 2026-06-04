@@ -102,6 +102,63 @@ export function evaluate(
   };
 }
 
+// Scan the WHOLE bar window and return a Signal for every bar where a
+// confirmed EMA cross happened. Used to backfill the log from history so the
+// strategy can be judged immediately (a mini backtest), and to keep logging
+// new signals as fresh bars arrive. Computes indicators once for the window.
+export function scanSignals(
+  symbol: string,
+  timeframe: string,
+  bars: Bar[],
+  cfg: StrategyConfig = DEFAULT_CONFIG,
+): Signal[] {
+  const minIdx = Math.max(cfg.emaSlow, cfg.adxPeriod * 2 + 1, cfg.atrPeriod + 1) + 1;
+  if (bars.length <= minIdx) return [];
+
+  const closes = bars.map((b) => b.close);
+  const fast = ema(closes, cfg.emaFast);
+  const slow = ema(closes, cfg.emaSlow);
+  const adxArr = adx(bars, cfg.adxPeriod);
+  const atrArr = atr(bars, cfg.atrPeriod);
+
+  const out: Signal[] = [];
+  for (let i = minIdx; i < bars.length; i++) {
+    const fNow = fast[i];
+    const fPrev = fast[i - 1];
+    const sNow = slow[i];
+    const sPrev = slow[i - 1];
+    const adxNow = adxArr[i];
+    const atrNow = atrArr[i];
+    if (
+      !Number.isFinite(fNow) ||
+      !Number.isFinite(fPrev) ||
+      !Number.isFinite(sNow) ||
+      !Number.isFinite(sPrev) ||
+      !Number.isFinite(adxNow) ||
+      !Number.isFinite(atrNow)
+    ) {
+      continue;
+    }
+    const crossUp = fPrev <= sPrev && fNow > sNow;
+    const crossDown = fPrev >= sPrev && fNow < sNow;
+    if ((!crossUp && !crossDown) || adxNow < cfg.adxMin) continue;
+
+    const side: SignalSide = crossUp ? "buy" : "sell";
+    out.push(
+      buildSignal(symbol, timeframe, bars[i].time, {
+        side,
+        reason: `EMA${cfg.emaFast}/${cfg.emaSlow} cross ${crossUp ? "up" : "down"}, ADX ${adxNow.toFixed(1)}`,
+        emaFast: fNow,
+        emaSlow: sNow,
+        adx: adxNow,
+        atr: atrNow,
+        entry: closes[i],
+      }),
+    );
+  }
+  return out;
+}
+
 // Build a full Signal (with SL/TP) from a buy/sell evaluation.
 export function buildSignal(
   symbol: string,
