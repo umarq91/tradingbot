@@ -7,6 +7,7 @@ import { PriceChart } from "@/components/PriceChart";
 import { TradePanel } from "@/components/TradePanel";
 import { PositionsTable } from "@/components/PositionsTable";
 import { HistoryTable } from "@/components/HistoryTable";
+import { SignalsPanel } from "@/components/SignalsPanel";
 import { DashboardSkeleton } from "@/components/Skeleton";
 import type { DashboardResponse, OrderCommand } from "@/lib/types";
 
@@ -101,6 +102,7 @@ export default function Home() {
                 setPendingOpens((prev) => [...prev, order])
               }
             />
+            <SignalsPanel />
             <PositionsTable
               positions={data.state.positions}
               pendingOpens={pendingOpens}

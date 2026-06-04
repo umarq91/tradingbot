@@ -1,0 +1,534 @@
+//+------------------------------------------------------------------+
+  //|                                              GoldBotReporter.mq5 |
+  //|                                  Copyright 2026, MetaQuotes Ltd. |
+  //|                                             https://www.mql5.com |
+  //+------------------------------------------------------------------+
+  #property copyright "Copyright 2026, MetaQuotes Ltd."
+  #property link      "https://www.mql5.com"
+  #property version   "1.20"
+  #property strict
+
+  #include <Trade/Trade.mqh>
+  CTrade trade;
+  
+  input string InpBaseUrl        = "http://127.0.0.1:3000";  // one base for state + orders
+  input int    InpTimerSeconds   = 2;
+  input int    InpHistoryDays    = 7;
+  input int    InpHistoryLimit   = 20;
+  input string InpBotName        = "GoldBot EA";
+  input int    InpBarCount       = 300;  // completed M15 bars to send per close
+
+  string   g_lastSignal = "none";
+  datetime g_lastBarTime = 0;            // open time of last M15 bar we sent
+
+  //+------------------------------------------------------------------+
+  //| Helpers                                                          |
+  //+------------------------------------------------------------------+
+  string IsoTime(datetime t)
+    {
+     if(t == 0) return "1970-01-01T00:00:00Z";
+     MqlDateTime s;
+     TimeToStruct(t, s);
+     return StringFormat("%04d-%02d-%02dT%02d:%02d:%02dZ",
+                         s.year, s.mon, s.day, s.hour, s.min, s.sec);
+    }
+
+  string JsonEscape(string s)
+    {
+     StringReplace(s, "\\", "\\\\");
+     StringReplace(s, "\"", "\\\"");
+     StringReplace(s, "\r", "\\r");
+     StringReplace(s, "\n", "\\n");
+     StringReplace(s, "\t", "\\t");
+     return s;
+    }
+
+  string FmtNum(double v, int digits = 2)
+    {
+     return DoubleToString(v, digits);
+    }
+
+  int SymbolDigitsSafe(string sym)
+    {
+     int d = (int)SymbolInfoInteger(sym, SYMBOL_DIGITS);
+     if(d <= 0) d = 2;
+     return d;
+    }
+  
+  //+------------------------------------------------------------------+
+  //| Account                                                          |
+  //+------------------------------------------------------------------+
+  string BuildAccountJson()
+    {
+     long   login   = AccountInfoInteger(ACCOUNT_LOGIN);
+     string ccy     = AccountInfoString(ACCOUNT_CURRENCY);
+     double balance = AccountInfoDouble(ACCOUNT_BALANCE);
+     double equity  = AccountInfoDouble(ACCOUNT_EQUITY);
+     double margin  = AccountInfoDouble(ACCOUNT_MARGIN);
+     double freeMrg = AccountInfoDouble(ACCOUNT_MARGIN_FREE);
+     double mlevel  = AccountInfoDouble(ACCOUNT_MARGIN_LEVEL);
+     double profit  = AccountInfoDouble(ACCOUNT_PROFIT);
+
+     return StringFormat(
+        "{\"login\":%I64d,\"currency\":\"%s\",\"balance\":%s,\"equity\":%s,"
+        "\"margin\":%s,\"freeMargin\":%s,\"marginLevel\":%s,\"profit\":%s}",
+        login,
+        JsonEscape(ccy),
+        FmtNum(balance, 2),
+        FmtNum(equity, 2),
+        FmtNum(margin, 2),
+        FmtNum(freeMrg, 2),
+        FmtNum(mlevel, 2),
+        FmtNum(profit, 2));
+    }
+
+  //+------------------------------------------------------------------+
+  //| Open positions                                                   |
+  //+------------------------------------------------------------------+
+  string BuildPositionsJson()
+    {
+     string out   = "[";
+     int    total = PositionsTotal();
+     int    added = 0;
+
+     for(int i = 0; i < total; i++)
+       {
+        ulong ticket = PositionGetTicket(i);
+        if(ticket == 0) continue;
+        if(!PositionSelectByTicket(ticket)) continue;
+
+        string             sym   = PositionGetString(POSITION_SYMBOL);
+        ENUM_POSITION_TYPE ptype = (ENUM_POSITION_TYPE)PositionGetInteger(POSITION_TYPE);
+        double             vol   = PositionGetDouble(POSITION_VOLUME);
+        double             openP = PositionGetDouble(POSITION_PRICE_OPEN);
+        double             curP  = PositionGetDouble(POSITION_PRICE_CURRENT);
+        double             sl    = PositionGetDouble(POSITION_SL);
+        double             tp    = PositionGetDouble(POSITION_TP);
+        double             prof  = PositionGetDouble(POSITION_PROFIT)
+                                  + PositionGetDouble(POSITION_SWAP);
+        datetime           openT = (datetime)PositionGetInteger(POSITION_TIME);
+        int                dig   = SymbolDigitsSafe(sym);
+
+        if(added > 0) out += ",";
+        out += StringFormat(
+           "{\"ticket\":%I64u,\"symbol\":\"%s\",\"type\":\"%s\","
+           "\"volume\":%s,\"openPrice\":%s,\"currentPrice\":%s,"
+           "\"stopLoss\":%s,\"takeProfit\":%s,\"profit\":%s,"
+           "\"openTime\":\"%s\"}",
+           ticket,
+           JsonEscape(sym),
+           (ptype == POSITION_TYPE_BUY ? "buy" : "sell"),
+           FmtNum(vol, 2),
+           FmtNum(openP, dig),
+           FmtNum(curP,  dig),
+           FmtNum(sl,    dig),
+           FmtNum(tp,    dig),
+           FmtNum(prof,  2),
+           IsoTime(openT));
+        added++;
+       }
+     out += "]";
+     return out;
+    }
+
+  //+------------------------------------------------------------------+
+  //| History trades — pair IN/OUT deals by position id                |
+  //+------------------------------------------------------------------+
+  struct HistTrade
+    {
+     ulong    ticket;       // position id
+     string   symbol;
+     string   type;         // "buy" / "sell" (direction of entry deal)
+     double   volume;
+     double   openPrice;
+     double   closePrice;
+     datetime openTime;
+     datetime closeTime;
+     double   profit;
+    };
+
+  int CollectHistory(HistTrade &out[])
+    {
+     datetime to   = TimeCurrent();
+     datetime from = to - (datetime)InpHistoryDays * 24 * 60 * 60;
+     ArrayResize(out, 0);
+     if(!HistorySelect(from, to)) return 0;
+
+     ulong     posIds[];
+     HistTrade temp[];
+     ArrayResize(posIds, 0);
+     ArrayResize(temp,   0);
+
+     int dealsTotal = HistoryDealsTotal();
+     for(int i = 0; i < dealsTotal; i++)
+       {
+        ulong dealTicket = HistoryDealGetTicket(i);
+        if(dealTicket == 0) continue;
+
+        ENUM_DEAL_TYPE dtype = (ENUM_DEAL_TYPE)HistoryDealGetInteger(dealTicket, DEAL_TYPE);
+        if(dtype != DEAL_TYPE_BUY && dtype != DEAL_TYPE_SELL) continue;
+
+        ulong posId = (ulong)HistoryDealGetInteger(dealTicket, DEAL_POSITION_ID);
+        if(posId == 0) continue;
+
+        ENUM_DEAL_ENTRY entry = (ENUM_DEAL_ENTRY)HistoryDealGetInteger(dealTicket, DEAL_ENTRY);
+        string   sym   = HistoryDealGetString(dealTicket, DEAL_SYMBOL);
+        double   vol   = HistoryDealGetDouble(dealTicket, DEAL_VOLUME);
+        double   price = HistoryDealGetDouble(dealTicket, DEAL_PRICE);
+        datetime tm    = (datetime)HistoryDealGetInteger(dealTicket, DEAL_TIME);
+        double   pnl   = HistoryDealGetDouble(dealTicket, DEAL_PROFIT)
+                       + HistoryDealGetDouble(dealTicket, DEAL_SWAP)
+                       + HistoryDealGetDouble(dealTicket, DEAL_COMMISSION);
+
+        int slot = -1;
+        int n = ArraySize(posIds);
+        for(int k = 0; k < n; k++)
+           if(posIds[k] == posId) { slot = k; break; }
+
+        if(slot < 0)
+          {
+           slot = ArraySize(temp);
+           ArrayResize(temp,   slot + 1);
+           ArrayResize(posIds, slot + 1);
+           temp[slot].ticket     = posId;
+           temp[slot].symbol     = sym;
+           temp[slot].type       = "buy";
+           temp[slot].volume     = 0.0;
+           temp[slot].openPrice  = 0.0;
+           temp[slot].closePrice = 0.0;
+           temp[slot].openTime   = 0;
+           temp[slot].closeTime  = 0;
+           temp[slot].profit     = 0.0;
+           posIds[slot] = posId;
+          }
+
+        if(entry == DEAL_ENTRY_IN)
+          {
+           temp[slot].symbol    = sym;
+           temp[slot].type      = (dtype == DEAL_TYPE_BUY ? "buy" : "sell");
+           temp[slot].volume    = vol;
+           temp[slot].openPrice = price;
+           temp[slot].openTime  = tm;
+           temp[slot].profit   += pnl;
+          }
+        else if(entry == DEAL_ENTRY_OUT || entry == DEAL_ENTRY_OUT_BY)
+          {
+           temp[slot].closePrice = price;
+           temp[slot].closeTime  = tm;
+           temp[slot].profit    += pnl;
+           if(temp[slot].volume == 0.0) temp[slot].volume = vol;
+           if(temp[slot].symbol == "")  temp[slot].symbol = sym;
+          }
+        else
+          {
+           temp[slot].profit += pnl;
+          }
+       }
+
+     // keep only closed
+     int total = ArraySize(temp);
+     HistTrade closed[];
+     ArrayResize(closed, 0);
+     for(int i = 0; i < total; i++)
+        if(temp[i].closeTime > 0)
+          {
+           int idx = ArraySize(closed);
+           ArrayResize(closed, idx + 1);
+           closed[idx] = temp[i];
+          }
+
+     // sort by closeTime desc
+     int cn = ArraySize(closed);
+     for(int a = 0; a < cn - 1; a++)
+        for(int b = 0; b < cn - 1 - a; b++)
+           if(closed[b].closeTime < closed[b + 1].closeTime)
+             {
+              HistTrade tmp = closed[b];
+              closed[b]     = closed[b + 1];
+              closed[b + 1] = tmp;
+             }
+
+     int keep = (cn < InpHistoryLimit) ? cn : InpHistoryLimit;
+     ArrayResize(out, keep);
+     for(int i = 0; i < keep; i++) out[i] = closed[i];
+     return keep;
+    }
+
+  string BuildHistoryJson()
+    {
+     HistTrade arr[];
+     int n = CollectHistory(arr);
+     string out = "[";
+     for(int i = 0; i < n; i++)
+       {
+        int dig = SymbolDigitsSafe(arr[i].symbol);
+        if(i > 0) out += ",";
+        out += StringFormat(
+           "{\"ticket\":%I64u,\"symbol\":\"%s\",\"type\":\"%s\","
+           "\"volume\":%s,\"openPrice\":%s,\"closePrice\":%s,"
+           "\"openTime\":\"%s\",\"closeTime\":\"%s\",\"profit\":%s}",
+           arr[i].ticket,
+           JsonEscape(arr[i].symbol),
+           arr[i].type,
+           FmtNum(arr[i].volume, 2),
+           FmtNum(arr[i].openPrice,  dig),
+           FmtNum(arr[i].closePrice, dig),
+           IsoTime(arr[i].openTime),
+           IsoTime(arr[i].closeTime),
+           FmtNum(arr[i].profit, 2));
+       }
+     out += "]";
+     return out;
+    }
+
+  //+------------------------------------------------------------------+
+  //| Bot                                                              |
+  //+------------------------------------------------------------------+
+  string BuildBotJson()
+    {
+     return StringFormat(
+        "{\"status\":\"%s\",\"name\":\"%s\",\"lastSignal\":\"%s\"}",
+        "running",
+        JsonEscape(InpBotName),
+        JsonEscape(g_lastSignal));
+    }
+
+  //+------------------------------------------------------------------+
+  //| Payload + POST                                                   |
+  //+------------------------------------------------------------------+
+  string BuildPayload()
+    {
+     return StringFormat(
+        "{\"timestamp\":\"%s\",\"account\":%s,\"positions\":%s,"
+        "\"history\":%s,\"bot\":%s}",
+        IsoTime(TimeCurrent()),
+        BuildAccountJson(),
+        BuildPositionsJson(),
+        BuildHistoryJson(),
+        BuildBotJson());
+    }
+
+  void SendSnapshot()
+    {
+     string payload = BuildPayload();
+
+     char   data[];
+     char   result[];
+     string resultHeaders;
+
+     int len = StringToCharArray(payload, data, 0, WHOLE_ARRAY, CP_UTF8);
+     if(len > 0) ArrayResize(data, len - 1); // strip trailing null
+
+     string url     = InpBaseUrl + "/api/state";
+     string headers = "Content-Type: application/json\r\n";
+     ResetLastError();
+     int code = WebRequest("POST", url, headers, 5000,
+                           data, result, resultHeaders);
+     if(code == -1)
+       {
+        int err = GetLastError();
+        PrintFormat("WebRequest failed err=%d. Whitelist %s in "
+                    "Tools->Options->Expert Advisors.", err, url);
+        return;
+       }
+     if(code != 200)
+        PrintFormat("WebRequest HTTP %d body=%s", code, CharArrayToString(result));
+    }
+
+  //+------------------------------------------------------------------+
+  //| M15 bars -> POST /api/bars (signal engine, LOG ONLY on server)   |
+  //+------------------------------------------------------------------+
+  void SendBars()
+    {
+     MqlRates rates[];
+     ArraySetAsSeries(rates, false);          // index 0 = oldest, ascending
+     // start at index 1 to skip the still-forming current bar
+     int copied = CopyRates(_Symbol, PERIOD_M15, 1, InpBarCount, rates);
+     if(copied <= 0)
+       {
+        PrintFormat("CopyRates failed err=%d", GetLastError());
+        return;
+       }
+
+     int dig = SymbolDigitsSafe(_Symbol);
+     string bars = "[";
+     for(int i = 0; i < copied; i++)
+       {
+        if(i > 0) bars += ",";
+        bars += StringFormat(
+           "{\"time\":\"%s\",\"open\":%s,\"high\":%s,\"low\":%s,"
+           "\"close\":%s,\"tickVolume\":%I64d}",
+           IsoTime(rates[i].time),
+           FmtNum(rates[i].open,  dig),
+           FmtNum(rates[i].high,  dig),
+           FmtNum(rates[i].low,   dig),
+           FmtNum(rates[i].close, dig),
+           rates[i].tick_volume);
+       }
+     bars += "]";
+
+     string payload = StringFormat(
+        "{\"symbol\":\"%s\",\"timeframe\":\"M15\",\"bars\":%s}",
+        JsonEscape(_Symbol), bars);
+
+     char   data[];
+     char   result[];
+     string resultHeaders;
+     int len = StringToCharArray(payload, data, 0, WHOLE_ARRAY, CP_UTF8);
+     if(len > 0) ArrayResize(data, len - 1);
+
+     ResetLastError();
+     int code = WebRequest("POST", InpBaseUrl + "/api/bars",
+                           "Content-Type: application/json\r\n", 5000,
+                           data, result, resultHeaders);
+     if(code == -1)
+        PrintFormat("SendBars WebRequest failed err=%d. Whitelist %s.",
+                    GetLastError(), InpBaseUrl);
+     else if(code != 200)
+        PrintFormat("SendBars HTTP %d body=%s", code, CharArrayToString(result));
+    }
+
+  //+------------------------------------------------------------------+
+  //| JSON parse helpers (for incoming orders)                         |
+  //+------------------------------------------------------------------+
+  string ExtractStr(string s, int from)
+    {
+     int end = StringFind(s, "\"", from);
+     if(end < 0) return "";
+     return StringSubstr(s, from, end - from);
+    }
+  
+  string ExtractField(string s, int from, string key)
+    {
+     int k = StringFind(s, key, from);
+     if(k < 0) return "";
+     int valStart = k + StringLen(key);
+     int end = StringFind(s, "\"", valStart);
+     if(end < 0) return "";
+     return StringSubstr(s, valStart, end - valStart);
+    }
+  
+  double ExtractNum(string s, int from, string key)
+    {
+     int k = StringFind(s, key, from);
+     if(k < 0) return 0.0;
+     int valStart = k + StringLen(key);
+     int i = valStart, n = StringLen(s);
+     while(i < n)
+       {
+        ushort c = StringGetCharacter(s, i);
+        if(c == ',' || c == '}' || c == ']') break;
+        i++;
+       }
+     return StringToDouble(StringSubstr(s, valStart, i - valStart));
+    }
+
+  //+------------------------------------------------------------------+
+  //| Acknowledge an executed/failed order back to the dashboard       |
+  //+------------------------------------------------------------------+
+  void AckOrder(string id, string status, ulong ticket, string err)
+    {
+     string payload = StringFormat(
+        "{\"id\":\"%s\",\"status\":\"%s\",\"ticket\":%I64u,\"error\":\"%s\"}",
+        id, status, ticket, JsonEscape(err));
+     char data[];
+     int len = StringToCharArray(payload, data, 0, WHOLE_ARRAY, CP_UTF8);
+     if(len > 0) ArrayResize(data, len - 1);
+     char res[]; string hdr;
+     WebRequest("POST", InpBaseUrl + "/api/orders",
+                "Content-Type: application/json\r\n", 5000, data, res, hdr);
+    }
+
+  //+------------------------------------------------------------------+
+  //| Poll pending orders from the dashboard and execute them          |
+  //+------------------------------------------------------------------+
+  void PollAndExecuteOrders()
+    {
+     char   data[];
+     char   result[];
+     string headers;
+     string url = InpBaseUrl + "/api/orders?pending=1";
+  
+     ResetLastError();
+     int r = WebRequest("GET", url, "", 5000, data, result, headers);
+     if(r != 200) return;
+
+     string json = CharArrayToString(result);
+     // shape: {"orders":[{"id":"..","action":"open|close","symbol":"XAUUSD",
+     //                    "side":"buy","volume":0.01,"stopLoss":0,"takeProfit":0,"ticket":123}]}
+
+     int p = StringFind(json, "\"id\":\"");
+     while(p >= 0)
+       {
+        string id     = ExtractStr(json, p + 6);
+        string action = ExtractField(json, p, "\"action\":\"");
+        if(action == "") action = "open";   // backward compatible with old orders
+
+        bool   ok;
+        ulong  ticket;
+        string err;
+
+        if(action == "close")
+          {
+           ulong tk = (ulong)ExtractNum(json, p, "\"ticket\":");
+           ok     = trade.PositionClose(tk);
+           ticket = tk;                       // ack with the ticket we tried to close
+           err    = ok ? "" : trade.ResultRetcodeDescription();
+          }
+        else
+          {
+           string side   = ExtractField(json, p, "\"side\":\"");
+           double volume = ExtractNum(json, p, "\"volume\":");
+           double sl     = ExtractNum(json, p, "\"stopLoss\":");
+           double tp     = ExtractNum(json, p, "\"takeProfit\":");
+
+           if(side == "buy") ok = trade.Buy(volume, _Symbol, 0, sl, tp, "dashboard");
+           else              ok = trade.Sell(volume, _Symbol, 0, sl, tp, "dashboard");
+
+           ticket = ok ? trade.ResultOrder() : 0;
+           err    = ok ? "" : trade.ResultRetcodeDescription();
+          }
+
+        string status = ok ? "filled" : "rejected";
+        AckOrder(id, status, ticket, err);
+
+        p = StringFind(json, "\"id\":\"", p + 6);
+       }
+    }
+
+  //+------------------------------------------------------------------+
+  //| Expert lifecycle                                                 |
+  //+------------------------------------------------------------------+
+  int OnInit()
+    {
+     EventSetTimer(InpTimerSeconds);
+     SendSnapshot();
+     SendBars();                              // warm the signal engine
+     g_lastBarTime = iTime(_Symbol, PERIOD_M15, 1);
+     return(INIT_SUCCEEDED);
+    }
+
+  void OnDeinit(const int reason)
+    {
+     EventKillTimer();
+    }
+
+  void OnTimer()
+    {
+     SendSnapshot();
+     PollAndExecuteOrders();
+
+     // send bars only when a new M15 bar has closed (cheap, ~once / 15 min)
+     datetime curBar = iTime(_Symbol, PERIOD_M15, 1);
+     if(curBar != g_lastBarTime)
+       {
+        SendBars();
+        g_lastBarTime = curBar;
+       }
+    }
+
+  void OnTick()
+    {
+     // unused — timer drives snapshots
+    }
+  //+------------------------------------------------------------------+

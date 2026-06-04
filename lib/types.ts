@@ -60,6 +60,64 @@ export interface DashboardResponse {
   meta: DashboardMeta;
 }
 
+// --- Price bars (EA -> server, for the signal engine) ---
+
+export interface Bar {
+  time: string; // ISO 8601, bar OPEN time
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  tickVolume: number;
+}
+
+export interface BarsPayload {
+  symbol: string;
+  timeframe: string; // e.g. "M15"
+  bars: Bar[]; // completed bars only, ascending by time
+}
+
+// --- Strategy signals (LOG ONLY — never auto-executed) ---
+
+export type SignalSide = "buy" | "sell";
+
+export type SignalOutcome = "open" | "win" | "loss" | "expired";
+
+export interface Signal {
+  id: string;
+  symbol: string;
+  timeframe: string;
+  time: string; // ISO time of the bar the signal fired on
+  side: SignalSide;
+  reason: string; // human-readable why
+  entry: number; // close of the signal bar (hypothetical entry)
+  stopLoss: number; // absolute price
+  takeProfit: number; // absolute price
+  // indicator snapshot at signal time
+  emaFast: number;
+  emaSlow: number;
+  adx: number;
+  atr: number;
+  // outcome, filled in later as new bars arrive
+  outcome: SignalOutcome;
+  exitPrice?: number;
+  exitTime?: string;
+  barsHeld?: number;
+  rMultiple?: number; // realized result in units of risk (1R = stop distance)
+}
+
+export interface SignalStats {
+  total: number;
+  closed: number;
+  wins: number;
+  losses: number;
+  expired: number;
+  open: number;
+  winRate: number; // 0..1 over closed
+  avgR: number; // mean rMultiple over closed
+  profitFactor: number; // sum(+R) / |sum(-R)|
+}
+
 // --- Order command channel (dashboard -> EA) ---
 
 export type OrderStatus = "pending" | "filled" | "rejected";
